@@ -16,6 +16,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <title>Zentrale</title>
 <script src="config.js"></script>
+<script>/* Testseite: eigener Name auf dem Home-Bildschirm */ if((window.APP_CONFIG || {}).IS_TEST){ document.title = 'Zentrale Test'; document.querySelector('meta[name="apple-mobile-web-app-title"]').content = 'Zentrale Test'; document.querySelector('link[rel="manifest"]').href = 'manifest-test.webmanifest'; }</script>
 <style>
 :root{ color-scheme:light dark; --bg:#f4f1ea; --card:#fffdf8; --text:#1d2321; --muted:#5f6864; --line:#ddd8cc; --ink:#1f4d4a; --auf:#fff; --soft:#e6ebe4;
   --rot:#b3372a; --gelb:#8a5a00; --gruen:#2f6f4f; --rotbg:#f8e3dd; --gelbbg:#f6eacb; --gruenbg:#dfecdf;
@@ -152,6 +153,7 @@ const AUTH = {
     if(NICHTGESPEICHERT && !confirm('Eine Antwort ist noch nicht in OneDrive gespeichert. Trotzdem abmelden? Sie geht dann verloren.')) return;
     AUTH.zugriff = null; await KS.del('rt'); await KS.del('key'); await KS.del('stand');
     for(const s of [localStorage, sessionStorage]) Object.keys(s).filter(k => k.startsWith(ENV) && (CFG.IS_TEST || !k.startsWith('zentrale.test.'))).forEach(k => s.removeItem(k));
+    lokal.schreib('abgemeldet', 1);   /* bleibt auch nach dem Schliessen der App: nicht still wieder anmelden */
     location.replace(AUTH.zurueck);
   }
 };
@@ -329,10 +331,10 @@ async function ladeJetzt(){
     if(MODUS === 'onedrive'){
       const r = await AUTH.rueckkehr();
       if(!(await AUTH.token())){
-        if(!r && !sessionStorage.getItem(ENV + 'still')){ sessionStorage.setItem(ENV + 'still', '1'); return AUTH.anmelden('none'); }   /* einmal still versuchen */
+        if(!r && !lokal.lies('abgemeldet') && !sessionStorage.getItem(ENV + 'still')){ sessionStorage.setItem(ENV + 'still', '1'); return AUTH.anmelden('none'); }   /* einmal still versuchen */
         throw new Error('anmelden');
       }
-      sessionStorage.removeItem(ENV + 'still');
+      sessionStorage.removeItem(ENV + 'still'); localStorage.removeItem(ENV + 'abgemeldet');
     }
     D = await Speicher.stand(); FEHLER = ''; KS.set('stand', D);
   }catch(e){
@@ -341,7 +343,7 @@ async function ladeJetzt(){
   }
   if(!D) return ANMELDEN ? leer('Melde dich mit deinem Microsoft-Konto an. Deine Daten liegen nur in deinem OneDrive.', 'Bei Microsoft anmelden')
     : MODUS === 'vorschau' ? leer('Es gibt noch keinen Stand. Starte am PC „Vorschau starten“ und lade die Seite neu.', 'Neu laden')
-    : ohneStand ? leer('Die Anmeldung klappt. Der Stand fehlt noch, dein PC legt ihn gleich in OneDrive ab.', 'Neu laden') : leer('Der Stand war nicht erreichbar. Prüfe deine Verbindung.', 'Neu laden');
+    : ohneStand ? leer('Die Anmeldung klappt. Der Stand fehlt noch. Er kommt, sobald dein PC das nächste Mal sammelt.', 'Neu laden') : leer('Der Stand war nicht erreichbar. Prüfe deine Verbindung.', 'Neu laden');
   document.body.classList.remove('leer');
   if(!ANMELDEN) try{ const fern = await Speicher.antworten(); A = mische(fern, mische(war, A)); if(JSON.stringify(A) !== JSON.stringify(fern) && Object.keys(A).length) await Speicher.merke(A); lokal.schreib('antworten', A); NICHTGESPEICHERT = false; }catch(e){ A = mische(war, A); }
   zeichne();
