@@ -166,6 +166,13 @@ const Speicher = {
     if(r.status === 401){ AUTH.zugriff = null; throw new Error('anmelden'); } return r;
   },
   async stand(){ const r = await Speicher.ruf('stand.json'); if(!r.ok) throw new Error(r.status === 404 ? 'leer' : r.status); return r.json(); },
+  /* Adresse eines Dokuments: am PC die Kopie, sonst die Ansicht im eigenen OneDrive */
+  async dokument(datei){
+    if(MODUS === 'vorschau') return '../daten/dokumente/' + datei;
+    const t = await AUTH.token(); if(!t) throw new Error('anmelden');
+    const r = await fetch(`https://graph.microsoft.com/v1.0/me/drive/special/approot:/dokumente/${encodeURIComponent(datei)}?$select=webUrl`, {headers:{Authorization:'Bearer ' + t}});
+    if(!r.ok) throw new Error(r.status); return (await r.json()).webUrl;
+  },
   async antworten(){ const r = await Speicher.ruf('antworten.json'); if(r.status === 404) return {}; if(!r.ok) throw new Error(r.status); return (await r.json()).antworten || {}; },
   async merke(a){ const r = await Speicher.ruf('antworten.json', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({version:1, antworten:a})}); if(!r.ok) throw new Error(r.status); }
 };
@@ -178,11 +185,16 @@ const wann = s => { const t = tage(s); return t === null ? '' : t <= 0 ? 'heute'
 const standText = () => { const t = new Date(D.erstellt); return `Stand ${wann(D.erstellt)}, ${t.toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit'})}`; };
 
 /* --- Zustand --- */
-const antwort = id => A[id] && A[id].wert !== null ? A[id] : null;
+/* vom PC schon in die Listen eingetragene Antwort; gilt auch, wenn dieses Gerät die Antwort selbst nicht kennt */
+const eingetragen = id => { const x = D && (D.aufgaben.find(t => t.id === id) || D.ideen.find(i => "idee-" + i.id === id)); return x && x.eingetragen || null; };
+const antwort = id => { const a = A[id], e = eingetragen(id); return !a || (e && e.am > a.am) ? e : a.wert !== null ? a : null; };
+const fest = i => i.entscheidung && !i.eingetragen;   /* von Hand entschieden, nicht über die App */
+const listenStand = (id, a) => { if(a.wert === "Später") return ""; const e = eingetragen(id);
+  return e && e.wert === a.wert && e.am >= a.am ? "In deiner " + (e.wo || "Liste") + " eingetragen" : MODUS === "vorschau" ? "In der Vorschau wird nichts eingetragen" : "Dein PC trägt es beim nächsten Abgleich ein"; };
 const ruht = a => a && a.wert === 'Später' && Date.now() - new Date(a.am) < 7 * TAG;
 const offen = t => { const a = antwort(t.id); return !a || (a.wert === 'Später' && !ruht(a)); };
 const offene = () => D.aufgaben.filter(offen).sort((a, b) => a.prio - b.prio);
-const ideeOffen = i => !i.entscheidung && !antwort('idee-' + i.id);
+const ideeOffen = i => !fest(i) && !antwort('idee-' + i.id);
 function ampel(a){
   if(D.aufgaben.some(t => t.app === a.id && offen(t))) return ['rot', 'Du bist dran'];
   if(a.phase === 'ruht') return ['grau', 'Ruht'];
@@ -193,8 +205,10 @@ function ampel(a){
 }
 
 /* --- Bausteine --- */
-const knopf = (u, t, voll) => u ? `<a class="k${voll ? ' voll' : ''}" href="${esc(u)}"${u.startsWith('https') ? ' target="_blank" rel="noopener noreferrer"' : ''}>${esc(t)}</a>` : '';
-const gemerkt = (id, a) => `<div class="gemerkt" role="status"><span>Gemerkt: ${esc(a.wert)}</span><button class="k" data-weg="${esc(id)}">Ändern</button></div>`;
+/* Seiten, die bei Claude liegen, oeffnen am PC in der Claude-App. Am Handy uebernimmt die App die Adresse selbst, dafuer ohne neues Fenster */
+const inApp = u => PC ? u.replace(/^https:\/\/claude\.ai\/artifact\/([A-Za-z0-9]+)$/, "claude://claude.ai/artifact/$1") : u;
+const knopf = (roh, t, voll) => { if(!roh) return ""; const u = inApp(roh), neu = u.startsWith("https") && !u.startsWith("https://claude.ai/"); return `<a class="k${voll ? " voll" : ""}" href="${esc(u)}"${neu ? ` target="_blank" rel="noopener noreferrer"` : ""}>${esc(t)}</a>`; };
+const gemerkt = (id, a) => `<div class="gemerkt" role="status"><span>Gemerkt: ${esc(a.wert)}${listenStand(id, a) ? `<br><small>${esc(listenStand(id, a))}</small>` : ""}</span><button class="k" data-weg="${esc(id)}">Ändern</button></div>`;
 const wahl = (id, w, erste) => `<div class="akt">${w.map((x, i) => `<button class="k${i === 0 && erste ? ' voll' : x === 'Später' ? ' still' : ''}" data-id="${esc(id)}" data-wert="${esc(x)}">${esc(x)}</button>`).join('')}</div>`;
 const kopf = (t, u) => `<div class="kopf"><h1>${t}${CFG.IS_TEST ? ' <span class="marke test">Test</span>' : ''}</h1><button class="stand${tage(D.erstellt) > 1 ? ' alt' : ''}" data-neu aria-label="Neu laden, ${esc(standText())}">${esc(standText())}</button></div><p class="unter">${u}</p>`;
 const mz = (n, e, m) => n === 1 ? `1 ${e}` : `${n} ${m}`;
@@ -202,7 +216,7 @@ const mz = (n, e, m) => n === 1 ? `1 ${e}` : `${n} ${m}`;
 function aufgabeHtml(t){
   const a = D.apps.find(x => x.id === t.app), an = antwort(t.id), l = a && a.links[0] && !t.ohneLink ? ziel(a.links[0].u) : '';
   return `<article class="karte"><p class="leise" style="margin:0 0 2px;font-size:14px">${esc(a ? a.name : t.ideen ? 'Ideen' : 'Allgemein')}</p><h3>${esc(t.titel)}</h3>${t.text ? `<p>${esc(t.text)}</p>` : ''}
-    ${an && !offen(t) ? gemerkt(t.id, an) : t.wahl.length ? wahl(t.id, [...t.wahl, 'Später']) : `<div class="akt">${knopf(l, 'App öffnen', true)}<button class="k" data-id="${esc(t.id)}" data-wert="Erledigt">Erledigt</button><button class="k still" data-id="${esc(t.id)}" data-wert="Später">Später</button></div>`}</article>`;
+    ${an && !offen(t) ? gemerkt(t.id, an) : t.wahl.length ? wahl(t.id, [...t.wahl, 'Später']) : `<div class="akt">${t.dokument && a && (a.dokumente || []).length ? `<button class="k voll" data-app="${esc(a.id)}" data-dok>Dokument ansehen</button>` : ''}${knopf(l, 'App öffnen', true)}<button class="k" data-id="${esc(t.id)}" data-wert="Erledigt">Erledigt</button><button class="k still" data-id="${esc(t.id)}" data-wert="Später">Später</button></div>`}</article>`;
 }
 const hinweise = () => (FEHLER ? `<div class="hinweis">${esc(FEHLER)}${ANMELDEN ? '<div class="akt"><button class="k voll" data-anmelden>Bei Microsoft anmelden</button></div>' : ''}</div>` : '') + (NICHTGESPEICHERT ? '<div class="hinweis">Deine Antwort ist nur auf diesem Gerät gespeichert. Sie wird beim nächsten Laden noch einmal übertragen.</div>' : '')
     + D.fehler.map(f => `<div class="hinweis">${esc(f)}</div>`).join('') + (D.neu.length ? `<div class="hinweis">Neu entdeckt und noch nicht einsortiert: ${esc(D.neu.join(', '))}</div>` : '');
@@ -216,17 +230,17 @@ function heute(){
     + `<div class="liste">${zeig.map(aufgabeHtml).join('')}</div>`
     + (alle.length > 5 ? `<div class="akt"><button class="k" data-alle>${ALLE ? 'Nur die ersten fünf zeigen' : `Alle ${alle.length} anzeigen`}</button></div>` : '')
     + (spaeter ? `<p class="leise" style="margin-top:12px;font-size:15px">${mz(spaeter, 'Sache ist', 'Sachen sind')} auf später verschoben und kommt nach einer Woche wieder.</p>`.replace('sind auf später verschoben und kommt', 'sind auf später verschoben und kommen') : '')
-    + (fertig.length ? `<details><summary>Beantwortet (${fertig.length})</summary><ul class="neues">${fertig.map(x => `<li style="align-items:center"><div>${esc(x.titel)}<br><span>${esc(A[x.id].wert)}, ${esc(wann(A[x.id].am))}</span></div><button class="k" data-weg="${esc(x.id)}">Ändern</button></li>`).join('')}</ul></details>` : '')
+    + (fertig.length ? `<details><summary>Beantwortet (${fertig.length})</summary><ul class="neues">${fertig.map(x => `<li style="align-items:center"><div>${esc(x.titel)}<br><span style="white-space:normal">${esc(antwort(x.id).wert)}, ${esc(wann(antwort(x.id).am))}${listenStand(x.id, antwort(x.id)) ? `. ${esc(listenStand(x.id, antwort(x.id)))}` : ""}</span></div><button class="k" data-weg="${esc(x.id)}">Ändern</button></li>`).join('')}</ul><p class="leise klein">Umgesetzt wird eine Antwort erst im Gespräch mit Claude.</p></details>` : "")
     + (neu.length ? `<h2>Zuletzt geändert</h2><ul class="neues">${neu.map(a => `<li>${esc(a.name)}<span>${esc(wann(a.zuletzt))}</span></li>`).join('')}</ul>` : '');
 }
 const schnitt = i => i.werte.length ? i.werte.reduce((s, w) => s + w.w, 0) / i.werte.length : 0;
 function ideeHtml(i){
   const id = 'idee-' + i.id, a = antwort(id), s = schnitt(i);
   return `<article class="karte"><div class="oben"><h3>${esc(i.titel)}</h3>${s ? `<span class="marke m-grau">${s.toLocaleString('de-DE', {maximumFractionDigits:1, minimumFractionDigits:1})} von 5</span>` : ''}</div><p>${esc(i.kurz)}</p>
-    <div class="zeile"><b>Stand</b>${esc(i.entscheidung ? 'Entschieden: ' + i.entscheidung : i.werte.length ? 'Geprüft, wartet auf deine Entscheidung' : i.status)}${i.empfehlung && !i.entscheidung ? `. Empfehlung: ${esc(i.empfehlung)}` : ''}</div>
+    <div class="zeile"><b>Stand</b>${esc(fest(i) ? "Entschieden: " + i.entscheidung : a ? "Entschieden: " + a.wert : i.werte.length ? 'Geprüft, wartet auf deine Entscheidung' : i.status)}${i.empfehlung && !fest(i) && !a ? `. Empfehlung: ${esc(i.empfehlung)}` : ''}</div>
     ${i.weiter ? `<div class="zeile"><b>Das kannst du tun</b>${esc(i.weiter)}</div>` : ''}
     ${i.werte.length ? `<details><summary>Bewertung ansehen</summary>${i.werte.map(w => `<div class="wert"><span>${esc(w.t)}</span><i style="--w:${+w.w}"></i><b>${+w.w}</b></div>`).join('')}<p class="leise" style="font-size:14px">5 ist am besten, auch bei Aufwand und Risiko.</p></details>` : ''}
-    ${i.entscheidung ? '' : a ? gemerkt(id, a) : wahl(id, ['Testen', 'Beobachten', 'Verwerfen'])}</article>`;
+    ${fest(i) ? "" : a ? gemerkt(id, a) : wahl(id, ['Testen', 'Beobachten', 'Verwerfen'])}</article>`;
 }
 function ideen(){
   const l = [...D.ideen].sort((a, b) => ideeOffen(b) - ideeOffen(a) || schnitt(b) - schnitt(a)), n = l.filter(ideeOffen).length;
@@ -236,45 +250,70 @@ function ideen(){
 const Z = { buch:'<path d="M5 5.5A2.5 2.5 0 0 1 7.5 3H19v15H7.5A2.5 2.5 0 0 0 5 20.5zM5 20.5A2.5 2.5 0 0 0 7.5 21H19v-3M9 7.5h6M9 11h4"/>', gabel:'<path d="M7 3v6a2.5 2.5 0 0 0 5 0V3M9.5 11.5V21M17 3c-2 1.5-2.5 4-2.5 7H17zM17 10v11"/>', flug:'<path d="M3 13l18-9-6.5 17-3.5-6.5zM11 14.5L21 4"/>', tank:'<path d="M5 21V5a2 2 0 0 1 2-2h5a2 2 0 0 1 2 2v16M3.5 21h12M7.5 7h4v3.5h-4zM14 12h2a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 0 3 0V9l-3-3"/>', stein:'<path d="M3 10h18v9H3zM6 10V6.5h4V10M14 10V6.5h4V10"/>', film:'<path d="M4 5h16v14H4zM10 9l5 3-5 3z"/>', funke:'<path d="M12 3l2 6.5L20.5 12 14 14.5 12 21l-2-6.5L3.5 12 10 9.5z"/>', hub:'<path d="M12 3v5M5 21v-4h14v4M12 17V8"/><circle cx="12" cy="8" r="0.5"/>' };
 const strich = p => `<svg viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`;
 const symbol = a => /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(a.symbol) ? `<img class="sym" src="${a.symbol}" alt="">` : `<span class="sym" style="background:${/^#[0-9a-f]{6}$/i.test(a.farbe) ? a.farbe : '#475569'}">${Z[a.zeichnung] ? strich(Z[a.zeichnung]) : esc(a.zeichen)}</span>`;
-/* Gespraech mit Claude: am PC die App, am Handy die Claude-Adresse */
-const chat = g => PC && sitzung(g.pc) || (g.fern !== false && /^session_[A-Za-z0-9]+$/.test(g.cloud || '') ? 'https://claude.ai/code/' + g.cloud : '');
+/* Gespraech mit Claude: immer in der Claude-App, nie im Browser. Handy: claude://code/ID (Hilfeseite 14898120 von Claude), PC: Adresse der Desktop-App */
+const chat = g => { const c = g.fern !== false && /^session_[A-Za-z0-9]+$/.test(g.cloud || "") ? g.cloud : ""; return PC ? sitzung(g.pc) || (c ? "claude://claude.ai/epitaxy/" + c : "") : c ? "claude://code/" + c : ""; };
 const PHASE = {entwicklung:'Entwicklung', 'überarbeitung':'Überarbeitung', 'läuft':'Läuft', ruht:'Ruht'};
 const VON = {allein:['gruen', 'Von allein'], claude:['gruen', 'Ruft Claude'], zuruf:['grau', 'Wenn du es sagst']};
 const fuer = a => D.aufgaben.filter(t => t.app === a.id && (offen(t) || FRISCH.has(t.id))).sort((x, y) => x.prio - y.prio);
 /* ohne eigenes erreichbares Gespraech geht es ueber das Hub-Gespraech */
 const hubChat = () => D.apps.filter(a => a.bereich === 'hub').flatMap(a => a.gespraeche).map(chat).find(Boolean) || '';
-const chatKnoepfe = (l, voll) => l.map(g => { const u = chat(g); return u ? knopf(u, g.t ? 'Mit Claude: ' + g.t : 'Mit Claude weiterarbeiten', voll) : ''; }).join('');
+const chatKnopf = (l, voll) => { const g = l.find(chat); return g ? knopf(chat(g), "Mit Claude weiterarbeiten", voll) : ""; };
+const uhr = s => tage(s) === 0 ? "heute, " + new Date(s).toLocaleTimeString("de-DE", {hour:"2-digit", minute:"2-digit"}) : wann(s);
+/* Das neueste Gespraech ist hier nicht zu oeffnen: oben sagen, wohin der Knopf stattdessen fuehrt */
+function chatHinweis(l){
+  if(!l.length || chat(l[0])) return "";
+  const erst = l.find(chat);
+  return `<p class="leise klein">Dein neuestes Gespräch „${esc(l[0].t || "Gespräch")}“ geht nur am PC. Der Knopf öffnet ${erst ? `das ältere „${esc(erst.t || "Gespräch")}“` : "ersatzweise das Hub-Gespräch"}. Fürs Handy musst du im Gespräch am PC „Remote Control“ einschalten.</p>`;
+}
+/* zuletzt benutztes Gespraech zuerst; der Sammler ordnet sie */
+function chatListe(l){
+  if(!l.length) return "";
+  return `<h3>Gespräche mit Claude</h3><ul class="neues">${l.map(g => { const u = chat(g), ort = g.ort === "cloud" ? "in der Cloud" : g.pc ? "am PC" : "";
+    return `<li style="align-items:center"><div>${esc(g.t || "Gespräch")}<br><span style="white-space:normal">${esc([g === l[0] && g.am ? "Aktuell" : "", g.am ? uhr(g.am) : "", ort].filter(Boolean).join(", "))}</span></div>${u ? knopf(u, "Öffnen") : `<span>nur am PC</span>`}</li>`; }).join("")}</ul>${l.some(g => g.ort === "cloud") ? `<p class="leise klein">Bei Cloud-Gesprächen zählt die letzte gespeicherte Änderung. Neue erscheinen hier erst, wenn Claude dort etwas gespeichert hat.</p>` : ""}`;
+}
 
 function hub(){
   const z = D.apps.find(a => a.bereich === 'hub'), n = offene().length, i = D.ideen.filter(ideeOffen).length, r = {rot:0, gelb:1, gruen:2, grau:3};
   const sprung = (s, zahl, t) => `<button data-seite="${s}"><b>${zahl}</b>${t}</button>`;
   $('#hub').innerHTML = kopf('Mein Hub', 'Der Hub steht über allem. Darunter liegen deine Bereiche mit ihren Apps.') + hinweise()
     + `<div class="karte wurzel"><button class="reihe" data-app="${esc(z.id)}">${symbol(z)}<span><b>Hub</b><small>Regeln, Aufgaben, Ideen und Helfer für alle Apps</small></span></button>
-       <div class="zahlen">${sprung(1, n, n === 1 ? 'Aufgabe' : 'Aufgaben')}${sprung(2, i, i === 1 ? 'Idee offen' : 'Ideen offen')}${sprung(3, D.agenten.length, 'Helfer')}</div>${chatKnoepfe(z.gespraeche, true) ? `<div class="akt">${chatKnoepfe(z.gespraeche, true)}</div>` : ''}</div>`
+       <div class="zahlen">${sprung(1, n, n === 1 ? 'Aufgabe' : 'Aufgaben')}${sprung(2, i, i === 1 ? 'Idee offen' : 'Ideen offen')}${sprung(3, D.agenten.length, 'Helfer')}</div>${chatKnopf(z.gespraeche, true) ? `<div class="akt">${chatKnopf(z.gespraeche, true)}</div>` : ""}</div>`
     + `<div class="baum">${D.bereiche.filter(b => b.id !== 'hub').map(b => {
         const l = D.apps.filter(a => a.bereich === b.id).sort((x, y) => r[ampel(x)[0]] - r[ampel(y)[0]]);
         return `<section class="ast"><h2>${esc(b.name)} <span>${esc(b.kurz)}</span></h2><div class="gitter">${l.map(a => { const [f, t] = ampel(a);
           return `<button class="app" data-app="${esc(a.id)}" aria-label="${esc(a.name)}, ${esc(PHASE[a.phase])}, ${esc(t)}">${symbol(a)}${f === 'rot' ? `<em>${fuer(a).filter(offen).length}</em>` : ''}<b>${esc(a.kurzname)}</b><small>${esc(PHASE[a.phase])}</small></button>`; }).join('')}</div>${b.id === 'ideen' ? `<button class="k" data-seite="2">Alle ${D.ideen.length} Ideen ansehen</button>` : ''}</section>`; }).join('')}
        <section class="ast"><h2>Arbeit <span>Bleibt absichtlich außen vor</span></h2></section></div><p class="leise legende"><em>1</em> Die rote Zahl zeigt, wie viele Aufgaben dort auf dich warten.</p>${D.apps.every(a => a.symbol) ? '' : `<p class="leise klein">Diese Apps haben noch kein eigenes Symbol und zeigen einen Platzhalter: ${esc(D.apps.filter(a => !a.symbol).map(a => a.kurzname).join(', '))}.</p>`}` + (MODUS === 'onedrive' && !ANMELDEN ? '<button class="k still fuss" data-abmelden>Abmelden</button>' : '');
 }
+/* Dokumente: Die Adresse wird schon beim Öffnen der App-Karte geholt, damit der Tipp direkt öffnet */
+const DOK = {};
+const dokumente = a => (a.dokumente || []).length ? `<h3 id="dokumente">Dokumente</h3><ul class="team">${a.dokumente.map(d => { const u = DOK[d.datei];
+  return `<li><div><b>${esc(d.t)}</b><small>${u === false ? 'Gerade nicht erreichbar. Lade neu und versuche es noch einmal.' : 'PDF, Fassung von ' + esc(wann(d.am))}</small></div>${u ? `<a class="k" href="${esc(u)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(d.t)} öffnen">Öffnen</a>` : u === false ? '' : '<span class="leise klein">Lädt …</span>'}</li>`; }).join('')}</ul>` : '';
+async function holeDokumente(a){
+  const l = (a && a.dokumente || []).filter(d => DOK[d.datei] === undefined); if(!l.length) return;
+  await Promise.all(l.map(async d => { try{ const u = await Speicher.dokument(d.datei); DOK[d.datei] = /^(https:\/\/|\.\.\/daten\/)/.test(u) ? u : false; }catch(e){ DOK[d.datei] = false; } }));
+  if(OFFEN === a.id) blatt();
+}
 /* Einzelansicht einer App */
 let OFFEN = '';
 function blatt(){
   const a = D.apps.find(x => x.id === OFFEN); if(!a) return;
-  const [f, t] = ampel(a), du = fuer(a), namen = [a.name, 'alle Projekte', ...(a.gespraeche.some(g => g.pc) ? ['alle Projekte am PC'] : [])], links = a.links.map((l, i) => knopf(ziel(l.u), l.t, i === 0)).join(''), eigen = chatKnoepfe(a.gespraeche, !links), ch = eigen || knopf(hubChat(), 'Mit Claude im Hub besprechen', !links), zu = a.gespraeche.filter(g => !chat(g)), vomPC = !PC && (!eigen || a.gespraeche.some(g => g.pc && chat(g)));
+  const [f, t] = ampel(a), du = fuer(a), namen = [a.name, 'alle Projekte', ...(a.gespraeche.some(g => g.pc) ? ['alle Projekte am PC'] : [])], links = a.links.map((l, i) => knopf(ziel(l.u), l.t, i === 0)).join(""), eigen = chatKnopf(a.gespraeche, !links), ch = eigen || knopf(hubChat(), 'Mit Claude im Hub besprechen', !links), vomPC = !PC && (!eigen || a.gespraeche.some(g => g.pc && chat(g)));
   const laeufe = D.laeufe.filter(l => l.an && l.wo.includes(a.name)), helfer = D.agenten.filter(h => h.wo.some(w => namen.includes(w)));
   const zeile = (n, x, v) => `<li><div><b>${esc(n)}</b><small>${esc(x)}</small></div><span class="marke m-${v[0]}">${v[1]}</span></li>`;
   const fest = helfer.filter(h => h.von !== 'zuruf'), ruf = helfer.filter(h => h.von === 'zuruf');
   $('#blatt').innerHTML = `<div class="griff"><button class="k" data-zu>Schließen</button></div><div class="reihe">${symbol(a)}<div><h2 id="blattname">${esc(a.name)}</h2><p class="leise">${esc(a.kurz)}</p></div></div>
     <p style="margin-top:12px"><span class="marke m-grau">${esc(PHASE[a.phase])}</span> <span class="marke m-${f}">${esc(t)}</span></p>
-    <div class="akt">${links}${ch}</div>${!links && a.linkFehlt ? `<p class="leise klein">${esc(a.linkFehlt)}</p>` : ''}${!a.gespraeche.length ? '<p class="leise klein">Für diese App ist noch kein eigenes Gespräch hinterlegt. Der Knopf führt deshalb ins Hub-Gespräch.</p>' : ''}${zu.length ? `<p class="leise klein">${esc(zu.map(g => g.t || 'Das eigene Gespräch').join(', '))}: zurzeit nur am PC erreichbar.</p>` : ''}${vomPC ? '<p class="leise klein">Claude antwortet hier nur, wenn dein PC an ist.</p>' : ''}
+    <div class="akt">${links}${ch}</div>${a.links[0] && a.links[0].am ? `<p class="leise klein">Zuletzt geändert: ${esc(a.links[0].t)}, ${esc(wann(a.links[0].am))}.</p>` : ""}${!links && a.linkFehlt ? `<p class="leise klein">${esc(a.linkFehlt)}</p>` : ''}${!a.gespraeche.length ? '<p class="leise klein">Für diese App ist noch kein eigenes Gespräch hinterlegt. Der Knopf führt deshalb ins Hub-Gespräch.</p>' : ''}${chatHinweis(a.gespraeche)}${vomPC ? '<p class="leise klein">Claude antwortet hier nur, wenn dein PC an ist.</p>' : ''}
     <div class="zeile"><b>Stand${a.standVom ? ' ' + esc(wann(a.standVom)) : ''}</b>${esc(a.stand || 'Diese App hat noch keinen Stand gemeldet.')}</div>
     ${a.weiter ? `<div class="zeile"><b>Nächster Schritt</b>${esc(a.weiter)}</div>` : ''}${a.zuletzt ? `<div class="zeile"><b>Zuletzt geändert</b>${esc(wann(a.zuletzt))}</div>` : ''}
     ${du.length ? `<h3>Für dich</h3><div class="liste">${du.map(aufgabeHtml).join('')}</div>` : ''}
+    ${dokumente(a)}
+    ${chatListe(a.gespraeche)}
     <h3>Wer hier mitarbeitet</h3><ul class="team">${zeile('Claude', 'Baut und ändert die App im Gespräch mit dir.', VON.zuruf)}${laeufe.map(l => zeile(l.name, l.wann, VON.allein)).join('')}${fest.map(h => zeile(h.name, h.kurz, VON[h.von])).join('')}</ul>
     ${ruf.length ? `<p class="leise klein">Dazu, wenn du es sagst: ${esc(ruf.map(h => h.name).join(', '))}.</p>` : ''}`;
+  holeDokumente(a);
 }
-function oeffne(id){ OFFEN = id; blatt(); const d = $('#blatt'); if(!d.open) d.showModal(); d.scrollTop = 0; }
+function oeffne(id){ OFFEN = id; const a = D.apps.find(x => x.id === id); (a && a.dokumente || []).forEach(d => { if(DOK[d.datei] === false) delete DOK[d.datei]; }); blatt(); const d = $('#blatt'); if(!d.open) d.showModal(); d.scrollTop = 0; }
 
 const SCHRITTE = [['Idee finden', 'Neues wird gesammelt und bewertet.'], ['Vorausdenken', 'Was kann schiefgehen, was hilft uns?'], ['Bauen', 'Claude setzt es im Gespräch mit dir um.'], ['Gegenprüfen', 'Ein anderer kontrolliert, nicht der Erbauer.'], ['Veröffentlichen', 'Erst Sicherheit prüfen, dann gibst du frei.'], ['Lernen', 'Erfahrungen gehen zurück in den Hub.']];
 function agenten(){
@@ -304,7 +343,7 @@ addEventListener('keydown', e => { if(e.target.closest('input,textarea') || !D |
 async function sichere(){ lokal.schreib('antworten', A); try{ A = mische(await Speicher.antworten(), A); await Speicher.merke(A); lokal.schreib('antworten', A); NICHTGESPEICHERT = false; }catch(e){ NICHTGESPEICHERT = true; } zeichne(); }
 document.addEventListener('click', e => {
   const b = e.target.closest('button'); if(!b) return;
-  if(b.dataset.app) oeffne(b.dataset.app);
+  if(b.dataset.app){ oeffne(b.dataset.app); const h = 'dok' in b.dataset && $('#dokumente'); if(h) h.scrollIntoView({block:'center'}); }
   else if('zu' in b.dataset) $('#blatt').close();
   else if(b.dataset.seite) gehe(+b.dataset.seite);
   else if('alle' in b.dataset){ ALLE = !ALLE; heute(); }
