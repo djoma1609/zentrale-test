@@ -59,7 +59,7 @@ h2{ font-size:17px; font-weight:650; margin:24px 0 10px; display:flex; gap:8px; 
 details{ margin-top:6px; } summary{ min-height:44px; display:flex; align-items:center; font-size:15px; color:var(--ink); font-weight:600; cursor:pointer; list-style:none; } summary::-webkit-details-marker{ display:none; }
 .wert{ display:grid; grid-template-columns:minmax(0,1fr) 84px 24px; gap:10px; align-items:center; font-size:14px; padding:4px 0; } .wert i{ height:6px; border-radius:3px; background:var(--soft); overflow:hidden; } .wert i::after{ content:""; display:block; height:100%; width:calc(var(--w) * 20%); background:var(--ink); }
 .wert b{ text-align:right; font-weight:600; }
-.hinweis{ background:var(--gelbbg); color:var(--gelb); border-radius:12px; padding:11px 14px; font-size:15px; margin-bottom:12px; }
+.hinweis{ background:var(--gelbbg); color:var(--gelb); border-radius:12px; padding:11px 14px; font-size:15px; margin-bottom:12px; } .hinweis.aus{ background:var(--rotbg); color:var(--rot); }
 .neues{ list-style:none; border-top:1px solid var(--line); } .neues li{ display:flex; justify-content:space-between; gap:12px; padding:11px 2px; border-bottom:1px solid var(--line); font-size:15px; } .neues span{ color:var(--muted); white-space:nowrap; }
 #dock{ flex:none; display:grid; grid-template-columns:repeat(4,1fr); background:var(--card); border-top:1px solid var(--line); padding:4px 8px calc(4px + var(--sab)); }
 @media (min-width:760px){ #dock{ grid-template-columns:repeat(4,130px); justify-content:center; } }
@@ -225,7 +225,7 @@ function aufgabeHtml(t){
     ${an && !offen(t) ? gemerkt(t.id, an) : t.wahl.length ? wahl(t.id, [...t.wahl, 'Später']) : `<div class="akt">${t.dokument && a && (a.dokumente || []).length ? `<button class="k voll" data-app="${esc(a.id)}" data-dok>Dokument ansehen</button>` : ''}${knopf(l, 'App öffnen', true)}<button class="k" data-id="${esc(t.id)}" data-wert="Erledigt">Erledigt</button><button class="k still" data-id="${esc(t.id)}" data-wert="Später">Später</button></div>`}</article>`;
 }
 const hinweise = () => (FEHLER ? `<div class="hinweis">${esc(FEHLER)}${ANMELDEN ? '<div class="akt"><button class="k voll" data-anmelden>Bei Microsoft anmelden</button></div>' : ''}</div>` : '') + (NICHTGESPEICHERT ? '<div class="hinweis">Deine Antwort ist nur auf diesem Gerät gespeichert. Sie wird beim nächsten Laden noch einmal übertragen.</div>' : '')
-    + D.fehler.map(f => `<div class="hinweis">${esc(f)}</div>`).join('') + (D.neu.length ? `<div class="hinweis">Neu entdeckt und noch nicht einsortiert: ${esc(D.neu.join(', '))}</div>` : '');
+    + D.fehler.map(f => `<div class="hinweis${D.laeufe.some(l => l.problem && !l.unklar && f.startsWith(l.name + ':')) ? ' aus' : ''}">${esc(f)}</div>`).join('') + (D.neu.length ? `<div class="hinweis">Neu entdeckt und noch nicht einsortiert: ${esc(D.neu.join(', '))}</div>` : '');
 let FRISCH = new Set();   /* eben beantwortet: bleibt bis zum Seitenwechsel stehen, damit man es ändern kann */
 function heute(){
   const o = offene(), alle = D.aufgaben.filter(t => offen(t) || FRISCH.has(t.id)).sort((a, b) => a.prio - b.prio), zeig = ALLE ? alle : alle.slice(0, 5);
@@ -333,7 +333,7 @@ function agenten(){
   $('#agenten').innerHTML = kopf('Agenten', 'So geht eine Idee durch die Hände deiner Helfer, bis sie eine fertige App ist.')
     + `<ol class="weg">${SCHRITTE.map(([t, k], i) => `<li><h2>${t}</h2><p class="leise">${k}</p><ul class="team">${i === 2 ? fest[3] : ''}${D.agenten.filter(a => a.schritt === i + 1).map(helfer).join('')}${i === 4 ? fest[5] : ''}</ul></li>`).join('')}</ol>`
     + (ohne.length ? `<h2>Noch nicht zugeordnet</h2><ul class="team">${ohne.map(helfer).join('')}</ul>` : '')
-    + `<h2>Läuft im Hintergrund</h2><ul class="team">${[...D.laeufe].sort((a, b) => b.an - a.an).map(l => `<li><div><b>${esc(l.name)}</b><small>${esc(l.wann)}</small>${wo(l.wo)}</div><span class="marke m-${l.an ? 'gruen' : 'grau'}">${l.an ? 'An' : 'Aus'}</span></li>`).join('')}</ul>`;
+    + `<h2>Läuft im Hintergrund</h2>${D.laeufeVom ? `<p class="leise">An oder Aus: geprüft am ${esc(D.laeufeVom.slice(8, 10) + '.' + D.laeufeVom.slice(5, 7) + '.')}</p>` : ''}<ul class="team">${[...D.laeufe].sort((a, b) => !!b.problem - !!a.problem || b.an - a.an).map(l => `<li><div><b>${esc(l.name)}</b><small>${esc(l.wann)}</small>${l.problem ? `<small style="color:var(--${l.unklar ? 'gelb' : 'rot'})">${esc(l.problem)}</small>` : ''}${wo(l.wo)}</div><span class="marke m-${l.unklar ? 'gelb' : l.problem ? 'rot' : l.an ? 'gruen' : 'grau'}">${l.unklar ? 'Unklar' : l.problem ? 'Ausgefallen' : l.an ? 'An' : 'Aus'}</span></li>`).join('')}</ul>`;
 }
 const TABS = [['Hub', '<rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/>'], ['Aufgaben', '<path d="M4 12l5 5L20 6"/>'], ['Ideen', '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5.9 1.1.9 1.7h5.4c0-.6.3-1.2.9-1.7A6 6 0 0 0 12 3z"/>'], ['Agenten', '<circle cx="12" cy="6" r="2.6"/><circle cx="5.5" cy="18" r="2.6"/><circle cx="18.5" cy="18" r="2.6"/><path d="M10.8 8.4L6.8 15.6M13.2 8.4l4 7.2M8.2 18h7.6"/>']];
 function dock(){
