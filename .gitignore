@@ -2,6 +2,8 @@
 !.gitignore
 !index.html
 !config.js
+!uebergaenge.js
+!uebergaenge.css
 !sw.js
 !manifest.webmanifest
 !icon-192.png
